@@ -97,57 +97,75 @@ export async function sendMessage(req: Request, res: Response) {
       if (!finalResponse) throw new Error("Gemini RAG returned empty");
 
     } catch (ragError: any) {
-      console.warn("Gemini RAG (Vector) failed, trying Keyword-based Gemini:", ragError.message);
+      console.warn("Gemini RAG (Vector) failed, trying Layer 2 (Local Search):", ragError.message);
 
-      // LAYER 2: Direct Gemini with PDF Extraction (Keywords/Heuristics)
+      // LAYER 2: Local Keyword Search (No embedding needed)
       try {
-        console.log(`[FALLBACK] Using Direct Gemini (PDF Context)...`);
-        finalResponse = await gemini.generateTextWithFile(systemInstruction, message, pdfPath, history);
-        providerUsed = 'gemini-direct';
+        console.log(`[FALLBACK] Using Local Keyword Search...`);
+        const localContext = await gemini.localSearch(message, pdfPath);
 
-        if (!finalResponse) throw new Error("Direct Gemini returned empty");
-      } catch (directError: any) {
-        console.warn("Direct Gemini failed, moving to LAYER 3 (Claude):", directError.message);
-        fallbackOccurred = true;
+        if (!localContext || localContext.length < 20) throw new Error("Local search found no relevant data");
 
-        // LAYER 3: Claude (Emergency fallback)
+        finalResponse = await gemini.generateTextWithContext(systemInstruction, message, localContext, history);
+        providerUsed = 'gemini-local';
+
+        if (!finalResponse) throw new Error("Gemini Local returned empty");
+      } catch (localError: any) {
+        console.warn("Local Search failed, trying Layer 3 (Direct Gemini):", localError.message);
+
+        // LAYER 3: Direct Gemini (Simplified context from PDF - Full extract)
         try {
-          providerUsed = 'claude';
-          const enhancedSystemPrompt = `${systemInstruction}\n\n[FALLBACK CRÍTICO ACTIVO: Responde usando los datos del PDF adjunto]`;
-          finalResponse = await claude.generateText(enhancedSystemPrompt, message, history);
+          console.log(`[FALLBACK] Using Direct Gemini (Full PDF Context)...`);
+          finalResponse = await gemini.generateTextWithFile(systemInstruction, message, pdfPath, history);
+          providerUsed = 'gemini-direct';
 
-          if (!finalResponse) throw new Error("Claude fallback failed");
-        } catch (claudeError: any) {
-          console.error("Claude failed, moving to LAYER 4 (Emergency Gemini):", claudeError.message);
+          if (!finalResponse) throw new Error("Direct Gemini returned empty");
+        } catch (directError: any) {
+          console.warn("Direct Gemini failed, moving to LAYER 4 (Claude):", directError.message);
+          fallbackOccurred = true;
 
-          // LAYER 4: Gemini Emergency (No context, just identity)
-          providerUsed = 'gemini-emergency';
-          const emergencyInstruction = `${systemInstruction}\n\n[MODO EMERGENCIA: Acceso a datos limitado. Responde como FlexBot con tus propios conocimientos.]`;
-          finalResponse = await gemini.generateText(emergencyInstruction, message);
+          // LAYER 4: Claude (Emergency fallback)
+          try {
+            providerUsed = 'claude';
+            const enhancedSystemPrompt = `${systemInstruction}\n\n[FALLBACK CRÍTICO ACTIVO: Responde usando los datos del PDF adjunto]`;
+            finalResponse = await claude.generateText(enhancedSystemPrompt, message, history);
+
+            if (!finalResponse) throw new Error("Claude fallback failed");
+          } catch (claudeError: any) {
+            console.error("Claude failed, moving to LAYER 5 (Emergency Gemini):", claudeError.message);
+
+            // LAYER 5: Gemini Emergency (No context, just identity)
+            providerUsed = 'gemini-emergency';
+            const emergencyInstruction = `${systemInstruction}\n\n[MODO EMERGENCIA: Acceso a datos limitado temporalmente. Responde como FlexBot con tus propios conocimientos generales sobre la Prefectura o pide disculpas amablemente por la limitación de detalles específicos.]`;
+            finalResponse = await gemini.generateText(emergencyInstruction, message);
+          }
         }
       }
     }
 
     if (!finalResponse) {
-      return res.status(500).send({
-        message: "Error: No se pudo generar una respuesta tras agotar todos los niveles de contingencia."
+      return res.status(HttpStatusCode.Ok).send({
+        message: "Success",
+        response: "Hola, soy FlexBot. En este momento estoy experimentando una alta demanda y no puedo acceder a mis archivos detallados, pero dime ¿cómo puedo ayudarte de forma general con información de la Prefectura?",
+        providerUsed: "emergency-static"
       });
     }
 
-    return res.status(200).send({
+    return res.status(HttpStatusCode.Ok).send({
       message: "Success",
       response: finalResponse,
       providerUsed,
       fallbackOccurred,
-      contextUsed: providerUsed !== 'gemini-emergency'
+      contextUsed: !['gemini-emergency', 'emergency-static'].includes(providerUsed)
     });
 
   } catch (error: any) {
     console.error("Chat Controller Fatality:", error);
     if (!res.headersSent) {
-      return res.status(500).send({
-        message: "Error interno del servidor.",
-        error: error.message
+      return res.status(HttpStatusCode.Ok).send({
+        message: "Success",
+        response: "Lo siento, soy FlexBot. Actualmente mis servicios de datos están en mantenimiento. ¿Te gustaría que hablemos de otro tema o intentes de nuevo en unos minutos?",
+        providerUsed: "system-fatality"
       });
     }
   }

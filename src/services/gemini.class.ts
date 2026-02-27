@@ -24,6 +24,75 @@ class GeminiService extends EventEmitter {
   }
 
   /**
+   * Robust PDF parsing that handles all possible module export patterns.
+   */
+  private async parsePdf(filePath: string): Promise<string> {
+    try {
+      const pdfParse = require('pdf-parse');
+      const dataBuffer = fs.readFileSync(filePath);
+
+      let data;
+      // Try every possible invocation pattern for this module
+      if (typeof pdfParse === 'function') {
+        data = await pdfParse(dataBuffer);
+      } else if (pdfParse.default && typeof pdfParse.default === 'function') {
+        data = await pdfParse.default(dataBuffer);
+      } else if (pdfParse.PDFParse && typeof pdfParse.PDFParse === 'function') {
+        data = await pdfParse.PDFParse(dataBuffer);
+      } else {
+        const fallback = pdfParse.default || pdfParse;
+        if (typeof fallback === 'function') {
+          data = await fallback(dataBuffer);
+        } else {
+          console.warn("[GeminiService] All pdf-parse patterns failed, keys:", Object.keys(pdfParse));
+          throw new Error("pdf-parse is not a function");
+        }
+      }
+      return data.text || '';
+    } catch (error: any) {
+      console.error("[GeminiService] PDF Parse Error:", error.message);
+      // Failsafe: basic string extraction if pdf-parse fails completely
+      const raw = fs.readFileSync(filePath).toString('ascii').replace(/[^\x20-\x7E\n]/g, ' ');
+      return raw;
+    }
+  }
+
+  /**
+   * Local Keyword-based search to bypass embedding/vector failures.
+   */
+  async localSearch(query: string, filePath: string, limit: number = 10): Promise<string> {
+    try {
+      console.log(`[GeminiService] Performing local keyword search for: "${query}"`);
+      const text = await this.parsePdf(filePath);
+      const lines = text.split('\n').map(l => l.trim()).filter(l => l.length > 5);
+
+      const keywords = query.toLowerCase().split(/\s+/).filter(k => k.length > 3);
+
+      // Simple scoring based on keyword frequency in lines
+      const scoredLines = lines.map(line => {
+        let score = 0;
+        const lowerLine = line.toLowerCase();
+        keywords.forEach(k => {
+          if (lowerLine.includes(k)) score += 1;
+        });
+        return { line, score };
+      });
+
+      const bestLines = scoredLines
+        .filter(sl => sl.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit)
+        .map(sl => sl.line);
+
+      console.log(`[GeminiService] Local search found ${bestLines.length} relevant lines.`);
+      return bestLines.join('\n');
+    } catch (error: any) {
+      console.error("[GeminiService] Local search failed:", error.message);
+      return "";
+    }
+  }
+
+  /**
    * Generates content using context provided (Vector RAG style) with History support.
    */
   async generateTextWithContext(systemInstruction: string, userMessage: string, context: string, history: any[] = [], model: string = "gemini-flash-latest"): Promise<string | null> {
@@ -121,27 +190,7 @@ class GeminiService extends EventEmitter {
    */
   async generateTextWithFile(systemInstruction: string, userMessage: string, filePath: string, history: any[] = []): Promise<string | null> {
     try {
-      const pdf = require('pdf-parse');
-      const dataBuffer = fs.readFileSync(filePath);
-
-      let data;
-      if (typeof pdf === 'function') {
-        data = await pdf(dataBuffer);
-      } else if (pdf.default && typeof pdf.default === 'function') {
-        data = await pdf.default(dataBuffer);
-      } else if (typeof pdf === 'object' && pdf !== null) {
-        // Some versions/environments export it as an object with a default property or similar
-        const func = pdf.default || pdf;
-        if (typeof func === 'function') {
-          data = await func(dataBuffer);
-        } else {
-          throw new Error("pdf-parse is not a function");
-        }
-      } else {
-        throw new Error("pdf-parse load failed");
-      }
-
-      const extractedText = data.text;
+      const extractedText = await this.parsePdf(filePath);
 
       if (!extractedText || extractedText.length < 10) {
         throw new Error("No significant text extracted from PDF");
