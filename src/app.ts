@@ -18,7 +18,8 @@ function createApp() {
     'http://localhost:3000',
     'https://develop.fudibot-front.pages.dev',
     'https://app.fudibot.com',
-    "https://agente-prefectura-del-guayas.netlify.app"
+    "https://agente-prefectura-del-guayas.netlify.app",
+    "https://flex-bot-testing.netlify.app"
   ]
 
   app.use(cors({ origin: whitelist }));
