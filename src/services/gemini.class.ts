@@ -20,7 +20,7 @@ class GeminiService extends EventEmitter {
     }
 
     this.genAI = new GoogleGenerativeAI(apiKey);
-    this.cachePath = path.resolve(process.cwd(), "src/data/.gemini_cache.json");
+    this.cachePath = path.resolve(process.cwd(), "../../flex-bot-frontapp/.cache/.gemini_cache.json");
   }
 
   /**
@@ -78,12 +78,21 @@ class GeminiService extends EventEmitter {
    */
   async getEmbeddings(text: string): Promise<number[]> {
     try {
-      const model = this.genAI.getGenerativeModel({ model: "text-embedding-004" });
+      // Priority: text-embedding-004, Fallback: embedding-001 or models/text-embedding-004
+      const modelName = "text-embedding-004";
+      const model = this.genAI.getGenerativeModel({ model: modelName });
       const result = await model.embedContent(text);
       return result.embedding.values;
-    } catch (error) {
-      console.error("[GeminiService] Error generating embeddings:", error);
-      throw error;
+    } catch (error: any) {
+      console.warn(`[GeminiService] Failed with text-embedding-004, trying fallback...`);
+      try {
+        const fallbackModel = this.genAI.getGenerativeModel({ model: "models/text-embedding-004" });
+        const result = await fallbackModel.embedContent(text);
+        return result.embedding.values;
+      } catch (fallbackError) {
+        console.error("[GeminiService] All embedding models failed:", fallbackError);
+        throw fallbackError;
+      }
     }
   }
 
@@ -102,6 +111,50 @@ class GeminiService extends EventEmitter {
       return response.text();
     } catch (error: any) {
       console.error(`[GeminiService] Error generating content with ${model}:`, error.message || error);
+      return null;
+    }
+  }
+
+  /**
+   * Direct PDF Fallback for Gemini.
+   * Extracts text from PDF and sends it as context to Gemini without using Vector RAG.
+   */
+  async generateTextWithFile(systemInstruction: string, userMessage: string, filePath: string, history: any[] = []): Promise<string | null> {
+    try {
+      const pdf = require('pdf-parse');
+      const dataBuffer = fs.readFileSync(filePath);
+
+      let data;
+      if (typeof pdf === 'function') {
+        data = await pdf(dataBuffer);
+      } else if (pdf.default && typeof pdf.default === 'function') {
+        data = await pdf.default(dataBuffer);
+      } else if (typeof pdf === 'object' && pdf !== null) {
+        // Some versions/environments export it as an object with a default property or similar
+        const func = pdf.default || pdf;
+        if (typeof func === 'function') {
+          data = await func(dataBuffer);
+        } else {
+          throw new Error("pdf-parse is not a function");
+        }
+      } else {
+        throw new Error("pdf-parse load failed");
+      }
+
+      const extractedText = data.text;
+
+      if (!extractedText || extractedText.length < 10) {
+        throw new Error("No significant text extracted from PDF");
+      }
+
+      console.log(`[GeminiService] Extracted ${extractedText.length} characters from PDF for direct context.`);
+
+      // Use a sub-slice of the text if it's too large
+      const context = extractedText.substring(0, 50000);
+
+      return await this.generateTextWithContext(systemInstruction, userMessage, context, history);
+    } catch (error: any) {
+      console.error(`[GeminiService] Error in direct PDF fallback:`, error.message || error);
       return null;
     }
   }

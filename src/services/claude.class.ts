@@ -24,7 +24,7 @@ class ClaudeService extends EventEmitter {
         'anthropic-beta': 'files-api-2025-04-14,prompt-caching-2024-07-31',
       },
     });
-    this.cachePath = path.resolve(process.cwd(), "src/data/.claude_cache.json");
+    this.cachePath = path.resolve(process.cwd(), "../../flex-bot-frontapp/.cache/.claude_cache.json");
     this.loadCache();
   }
 
@@ -101,8 +101,17 @@ class ClaudeService extends EventEmitter {
       }));
 
       // Read PDF once
-      const pdfData = await fs.promises.readFile(path.resolve(process.cwd(), 'src/data/info-empleados.pdf'), { encoding: 'base64' });
+      let pdfData;
+      try {
+        const absolutePdfPath = path.resolve(__dirname, '../data/info-empleados.pdf');
+        console.log(`[ClaudeService] Reading PDF from: ${absolutePdfPath}`);
+        pdfData = await fs.promises.readFile(absolutePdfPath, { encoding: 'base64' });
+      } catch (pdfError: any) {
+        console.error("[ClaudeService] Error reading PDF file:", pdfError.message);
+        throw pdfError;
+      }
 
+      console.log(`[ClaudeService] Sending request to Anthropic...`);
       // Using the environment's standard model (2026 stack)
       const response = await this.client.messages.create({
         model: "claude-sonnet-4-5",
@@ -141,9 +150,15 @@ class ClaudeService extends EventEmitter {
         }
       });
 
-      return (response.content[0] as any).text;
-    } catch (error) {
-      console.error("Error generating text with Claude:", error);
+      console.log(`[ClaudeService] Response received from Anthropic.`);
+      if (response && response.content && response.content.length > 0 && (response.content[0] as any).text) {
+        return (response.content[0] as any).text;
+      }
+
+      console.warn("[ClaudeService] Anthropic returned empty or invalid content.");
+      return null;
+    } catch (error: any) {
+      console.error("Error generating text with Claude:", error.message || error);
       return null;
     }
   }
